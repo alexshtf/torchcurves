@@ -11,14 +11,17 @@ doc:
 	rm -rf doc/source/generated
 	uv run sphinx-build -W -b html doc/source doc/build/html
 
+CPUS ?= 1
+BMARK = taskset -c 1-$(CPUS) uv run pytest benchmarks --benchmark-sort=fullname
+
 bmark:
-	uv run pytest benchmarks --benchmark-sort=fullname
+	$(BMARK)
 
 bmark_save:
-	uv run pytest benchmarks --benchmark-save=baseline --benchmark-sort=fullname
+	$(BMARK) --benchmark-save=baseline
 
 bmark_cmp:
-	uv run pytest benchmarks --benchmark-compare --benchmark-sort=fullname
+	$(BMARK) --benchmark-compare
 
 lint:
 	uv run ruff check .
