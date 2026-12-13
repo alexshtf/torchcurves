@@ -225,6 +225,21 @@ kan = nn.Sequential(
 Since KANs are the primary use case for the `tc.Sum()` layer, we can omit the `dim=-2` argument, but it is provided
 here for clarity.
 
+## Examples in other projects
+
+Here are a few examples of how others have used TorchCurves:
+
+- [geodesic_toolbox](https://github.com/Theaublanchard/geodesic_toolbox)
+  represents paths between two fixed endpoints as B-spline curves and
+  optimizes their interior control points to compute geodesics using
+  `torchcurves.functional.bspline_curves`.
+- [push_puppet](https://github.com/saudiwin/push_puppet)
+  uses `BSplineBasis` with nondecreasing coefficients to learn a monotone
+  gating threshold in an OLMo language model.
+- [lightning_ray](https://github.com/cvoscode/lightning_ray)
+  implements configurable KAN layers using either `BSplineCurve` or
+  `LegendreCurve` in combination with `Sum`.
+
 ## Advanced features
 
 The curves in this library evaluate on compact parameter intervals.
