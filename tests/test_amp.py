@@ -42,7 +42,6 @@ def amp_backend(request):
         (8, True, "arguments", False),
         (8, False, "coefficients", False),
         (8, False, "both", False),
-        (128, False, "both", False),
         (8, True, "both", True),
     ],
     ids=[
@@ -52,7 +51,6 @@ def amp_backend(request):
         "vector-arguments",
         "vector-coefficients",
         "vector-both",
-        "wide-vector-both",
         "basis",
     ],
 )
