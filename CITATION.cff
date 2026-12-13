@@ -8,11 +8,11 @@ authors:
 repository-code: "https://github.com/alexshtf/torchcurves"
 license: Apache-2.0
 preferred-citation:
-  type: article
+  type: generic
   title: "TorchCurves: Differentiable Parametric Curves"
   authors:
     - given-names: Alex
       family-names: Shtoff
-  journal: "arXiv preprint arXiv:2611.14516"
   year: 2026
+  notes: "arXiv:2611.14516 [cs.LG]"
   url: "https://arxiv.org/abs/2611.14516"
