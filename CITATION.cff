@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use TorchCurves in your research, please cite the paper below."
+title: TorchCurves
+type: software
+authors:
+  - given-names: Alex
+    family-names: Shtoff
+repository-code: "https://github.com/alexshtf/torchcurves"
+license: Apache-2.0
+preferred-citation:
+  type: article
+  title: "TorchCurves: Differentiable Parametric Curves"
+  authors:
+    - given-names: Alex
+      family-names: Shtoff
+  journal: "arXiv preprint arXiv:2611.14516"
+  year: 2026
+  url: "https://arxiv.org/abs/2611.14516"
