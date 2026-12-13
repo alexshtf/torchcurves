@@ -128,20 +128,6 @@ class _BSplineFunction(torch.autograd.Function):
         return basis
 
     @staticmethod
-    def _embedding_bag_dtype(basis: torch.Tensor, control_points: torch.Tensor) -> torch.dtype:
-        """Choose a common dtype for the basis weights and control points.
-
-        `embedding_bag` requires matching dtypes and does not autocast its inputs.
-        Use the promoted dtype unless autocast is active. Always preserve float64.
-        """
-        dtype = torch.promote_types(basis.dtype, control_points.dtype)
-        device = basis.device.type
-        autocast = torch.amp.is_autocast_available(device) and torch.is_autocast_enabled(device)
-        if autocast and dtype != torch.float64:
-            return torch.get_autocast_dtype(device)
-        return dtype
-
-    @staticmethod
     def evaluate_curve(
         basis: torch.Tensor,
         control_points: torch.Tensor,
@@ -169,7 +155,8 @@ class _BSplineFunction(torch.autograd.Function):
         Each (sample, curve) pair forms one bag. Its indices address a shared table
         of all curves' control points. Restore the sample and curve axes after summing.
         """
-        dtype = _BSplineFunction._embedding_bag_dtype(basis, control_points)
+        # embedding_bag requires the table and per-sample weights to have the same dtype.
+        dtype = torch.promote_types(basis.dtype, control_points.dtype)
         n_samples, n_curves = basis.shape[:2]
         control_point_table = control_points.to(dtype).flatten(0, 1)
         bag_indices = cp_indices.flatten(0, 1)
@@ -320,7 +307,7 @@ def bspline_curves(
     This function automatically handles backpropagation based on whether inputs require gradients:
     - Computes gradients only for inputs that require them using custom autograd.
 
-    Under autocast, the weighted sum uses the autocast dtype and preserves FP64.
+    The weighted sum uses the promoted dtype of the basis and control points, even under autocast.
     Arguments may arrive in the autocast dtype with FP32 control points and knots.
     Backward can run outside autocast and leaf gradients retain their input dtypes.
 

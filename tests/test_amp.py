@@ -75,10 +75,12 @@ def test_autocast_values_and_gradients(amp_backend, dim, mixed_input, gradients,
     output.backward(upstream)
     values, grad_u, grad_coefficients = bspline_reference(u, coefficients, knots, 3, upstream)
 
-    # The curve output must use the active autocast dtype.
-    # Leaf gradient storage retains its dtype; arithmetic still has an AMP budget.
-    rtol, atol = (5e-3, 1e-3) if amp_dtype == torch.float16 else (3e-2, 1e-2)
-    assert_reference(output, values, (amp_dtype, rtol, atol), device=u.device)
+    # FP32 control points keep the weighted sum in FP32 even for reduced-precision inputs.
+    # The basis recursion still runs in the input dtype.
+    rtol, atol = 1e-5, 1e-6
+    if mixed_input:
+        rtol, atol = (5e-3, 1e-3) if amp_dtype == torch.float16 else (3e-2, 1e-2)
+    assert_reference(output, values, (torch.float32, rtol, atol), device=u.device)
     for leaf, expected in [(u, grad_u), (coefficients, grad_coefficients)]:
         if leaf.requires_grad:
             assert leaf.grad is not None
