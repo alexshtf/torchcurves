@@ -120,6 +120,7 @@ def test_float32_inputs_with_float64_knots_match_scipy(degree: int, device: str)
         pytest.param(2, 3, "coefficients", False, id="quadratic-coefficients"),
         pytest.param(3, 1, "both", False, id="cubic-scalar-both"),
         pytest.param(3, 8, "both", False, id="cubic-vector-both"),
+        pytest.param(3, 128, "both", False, id="cubic-wide-both"),
         pytest.param(3, 2, "both", True, id="repeated-knots-both"),
     ],
 )

@@ -162,6 +162,23 @@ class _BSplineFunction(torch.autograd.Function):
             Points on curves, shape (N, M, D).
 
         """
+        # Fuse the gather and weighted sum for CPU FP32. For small gathers
+        # (under 16 KiB) setup can cost more than the copy. Keep matmul's AMP policy.
+        if (
+            control_points.device.type == "cpu"
+            and basis.dtype == control_points.dtype == torch.float32
+            and control_points.is_contiguous()
+            and basis.numel() * control_points.shape[-1] >= 4096
+            and not torch.is_autocast_enabled("cpu")
+        ):
+            flat_indices = _BSplineFunction._flat_control_point_indices(cp_indices, control_points.shape[1])
+            return F.embedding_bag(
+                flat_indices.flatten(0, 1),
+                control_points.flatten(0, 1),
+                mode="sum",
+                per_sample_weights=basis.flatten(0, 1),
+            ).view(*basis.shape[:2], control_points.shape[-1])
+
         gathered_control_points = _BSplineFunction._gather_control_points(control_points, cp_indices)
         return _BSplineFunction._basis_control_matmul(basis, gathered_control_points)
 
