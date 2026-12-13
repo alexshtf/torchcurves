@@ -128,6 +128,20 @@ class _BSplineFunction(torch.autograd.Function):
         return basis
 
     @staticmethod
+    def _embedding_bag_dtype(basis: torch.Tensor, control_points: torch.Tensor) -> torch.dtype:
+        """Choose a common dtype for the basis weights and control points.
+
+        `embedding_bag` requires matching dtypes and does not autocast its inputs.
+        Use the promoted dtype unless autocast is active. Always preserve float64.
+        """
+        dtype = torch.promote_types(basis.dtype, control_points.dtype)
+        device = basis.device.type
+        autocast = torch.amp.is_autocast_available(device) and torch.is_autocast_enabled(device)
+        if autocast and dtype != torch.float64:
+            return torch.get_autocast_dtype(device)
+        return dtype
+
+    @staticmethod
     def evaluate_curve(
         basis: torch.Tensor,
         control_points: torch.Tensor,
@@ -144,19 +158,26 @@ class _BSplineFunction(torch.autograd.Function):
             Points on curves, shape (N, M, D).
 
         """
-        # embedding_bag requires matching dtypes and does not autocast its inputs.
-        dtype = torch.promote_types(basis.dtype, control_points.dtype)
-        device = basis.device.type
-        autocast = torch.amp.is_autocast_available(device) and torch.is_autocast_enabled(device)
-        if autocast and dtype != torch.float64:
-            dtype = torch.get_autocast_dtype(device)
+        return _BSplineFunction._weighted_control_point_sum(basis, control_points, cp_indices)
 
-        return F.embedding_bag(
-            cp_indices.flatten(0, 1),
-            control_points.to(dtype).flatten(0, 1),
-            mode="sum",
-            per_sample_weights=basis.to(dtype).flatten(0, 1),
-        ).unflatten(0, basis.shape[:2])
+    @staticmethod
+    def _weighted_control_point_sum(
+        basis: torch.Tensor, control_points: torch.Tensor, cp_indices: torch.Tensor
+    ) -> torch.Tensor:
+        """Sum the active control points for each sample and curve using the basis weights.
+
+        Each (sample, curve) pair forms one bag. Its indices address a shared table
+        of all curves' control points. Restore the sample and curve axes after summing.
+        """
+        dtype = _BSplineFunction._embedding_bag_dtype(basis, control_points)
+        n_samples, n_curves = basis.shape[:2]
+        control_point_table = control_points.to(dtype).flatten(0, 1)
+        bag_indices = cp_indices.flatten(0, 1)
+        bag_weights = basis.to(dtype).flatten(0, 1)
+        weighted_sums = F.embedding_bag(
+            bag_indices, control_point_table, mode="sum", per_sample_weights=bag_weights
+        )
+        return weighted_sums.unflatten(0, (n_samples, n_curves))
 
     @staticmethod
     def basis_derivative_coefficients(
