@@ -57,29 +57,11 @@ class _BSplineFunction(torch.autograd.Function):
     """Custom autograd function for vectorized B-spline evaluation."""
 
     @staticmethod
-    def _control_point_indices(spans: torch.Tensor, degree: int) -> torch.Tensor:
-        offsets = torch.arange(-degree, 1, device=spans.device).view(1, 1, -1)
-        return spans.unsqueeze(-1) + offsets
-
-    @staticmethod
-    def _flat_control_point_indices(cp_indices: torch.Tensor, n_control_points: int) -> torch.Tensor:
-        num_curves = cp_indices.shape[1]
-        curve_offsets = torch.arange(num_curves, device=cp_indices.device).view(1, -1, 1) * n_control_points
-        return cp_indices + curve_offsets
-
-    @staticmethod
-    def _gather_control_points(control_points: torch.Tensor, cp_indices: torch.Tensor) -> torch.Tensor:
-        flat_indices = _BSplineFunction._flat_control_point_indices(cp_indices, control_points.shape[1])
-        flat_control_points = control_points.reshape(-1, control_points.shape[-1])
-        # Gather rows with index_select to avoid advanced-indexing overhead. It requires
-        # 1D indices, so flatten them and restore (samples, curves, degree + 1, dim).
-        return flat_control_points.index_select(0, flat_indices.reshape(-1)).view(
-            *flat_indices.shape, control_points.shape[-1]
-        )
-
-    @staticmethod
-    def _basis_control_matmul(basis: torch.Tensor, gathered_control_points: torch.Tensor) -> torch.Tensor:
-        return torch.matmul(basis.unsqueeze(-2), gathered_control_points).squeeze(-2)
+    def _control_point_indices(spans: torch.Tensor, degree: int, n_control_points: int) -> torch.Tensor:
+        # Each curve occupies a block of rows in control_points.flatten(0, 1).
+        curve_offsets = torch.arange(spans.shape[1], device=spans.device) * n_control_points
+        offsets = torch.arange(-degree, 1, device=spans.device)
+        return (spans + curve_offsets).unsqueeze(-1) + offsets
 
     @staticmethod
     def find_spans(u: torch.Tensor, knots: torch.Tensor, degree: int, n_control_points: int) -> torch.Tensor:
@@ -146,6 +128,20 @@ class _BSplineFunction(torch.autograd.Function):
         return basis
 
     @staticmethod
+    def _embedding_bag_dtype(basis: torch.Tensor, control_points: torch.Tensor) -> torch.dtype:
+        """Choose a common dtype for the basis weights and control points.
+
+        `embedding_bag` requires matching dtypes and does not autocast its inputs.
+        Use the promoted dtype unless autocast is active. Always preserve float64.
+        """
+        dtype = torch.promote_types(basis.dtype, control_points.dtype)
+        device = basis.device.type
+        autocast = torch.amp.is_autocast_available(device) and torch.is_autocast_enabled(device)
+        if autocast and dtype != torch.float64:
+            return torch.get_autocast_dtype(device)
+        return dtype
+
+    @staticmethod
     def evaluate_curve(
         basis: torch.Tensor,
         control_points: torch.Tensor,
@@ -156,14 +152,32 @@ class _BSplineFunction(torch.autograd.Function):
         Args:
             basis: Basis values of shape (N, M, degree + 1).
             control_points: Control points of shape (M, C, D).
-            cp_indices: Control-point indices of shape (N, M, degree + 1).
+            cp_indices: Row indices into the flattened control points, of shape (N, M, degree + 1).
 
         Returns:
             Points on curves, shape (N, M, D).
 
         """
-        gathered_control_points = _BSplineFunction._gather_control_points(control_points, cp_indices)
-        return _BSplineFunction._basis_control_matmul(basis, gathered_control_points)
+        return _BSplineFunction._weighted_control_point_sum(basis, control_points, cp_indices)
+
+    @staticmethod
+    def _weighted_control_point_sum(
+        basis: torch.Tensor, control_points: torch.Tensor, cp_indices: torch.Tensor
+    ) -> torch.Tensor:
+        """Sum the active control points for each sample and curve using the basis weights.
+
+        Each (sample, curve) pair forms one bag. Its indices address a shared table
+        of all curves' control points. Restore the sample and curve axes after summing.
+        """
+        dtype = _BSplineFunction._embedding_bag_dtype(basis, control_points)
+        n_samples, n_curves = basis.shape[:2]
+        control_point_table = control_points.to(dtype).flatten(0, 1)
+        bag_indices = cp_indices.flatten(0, 1)
+        bag_weights = basis.to(dtype).flatten(0, 1)
+        weighted_sums = F.embedding_bag(
+            bag_indices, control_point_table, mode="sum", per_sample_weights=bag_weights
+        )
+        return weighted_sums.unflatten(0, (n_samples, n_curves))
 
     @staticmethod
     def basis_derivative_coefficients(
@@ -227,33 +241,8 @@ class _BSplineFunction(torch.autograd.Function):
         # dtypes. Accumulate in the product's dtype; autograd restores leaf dtype.
         grad_control_points = updates.new_zeros(control_points_shape)
 
-        flat_indices = _BSplineFunction._flat_control_point_indices(
-            cp_indices,
-            n_control_points=control_points_shape[1],
-        ).reshape(-1)
-        grad_control_points.reshape(-1, grad_output.shape[-1]).index_add_(0, flat_indices, updates)
+        grad_control_points.flatten(0, 1).index_add_(0, cp_indices.flatten(), updates)
         return grad_control_points
-
-    @staticmethod
-    def _accumulate_input_grads(
-        grad_output: torch.Tensor,
-        basis_deriv: torch.Tensor,
-        gathered_control_points: torch.Tensor,
-    ) -> torch.Tensor:
-        # Backward may run outside autocast. Both matmul branches require
-        # matching operands, including when low-precision u used FP32 knots.
-        dtype = torch.promote_types(
-            torch.promote_types(grad_output.dtype, basis_deriv.dtype), gathered_control_points.dtype
-        )
-        grad_output = grad_output.to(dtype=dtype)
-        basis_deriv = basis_deriv.to(dtype=dtype)
-        gathered_control_points = gathered_control_points.to(dtype=dtype)
-        if grad_output.shape[-1] > basis_deriv.shape[-1]:
-            projected_grad = torch.matmul(gathered_control_points, grad_output.unsqueeze(-1)).squeeze(-1)
-            return (basis_deriv * projected_grad).sum(dim=-1)
-
-        d_points_du = _BSplineFunction._basis_control_matmul(basis_deriv, gathered_control_points)
-        return (grad_output * d_points_du).sum(dim=-1)
 
     @staticmethod
     def forward(
@@ -266,14 +255,11 @@ class _BSplineFunction(torch.autograd.Function):
         need_grad_u = ctx.needs_input_grad[0]
         need_grad_cp = ctx.needs_input_grad[1]
 
-        spans = _BSplineFunction.find_spans(u, knots, degree, control_points.shape[1])
+        n_control_points = control_points.shape[1]
+        spans = _BSplineFunction.find_spans(u, knots, degree, n_control_points)
         basis = _BSplineFunction.cox_de_boor(u, knots, spans, degree)
-        cp_indices = _BSplineFunction._control_point_indices(spans, degree)
-        points = _BSplineFunction.evaluate_curve(
-            basis=basis,
-            control_points=control_points,
-            cp_indices=cp_indices,
-        )
+        cp_indices = _BSplineFunction._control_point_indices(spans, degree, n_control_points)
+        points = _BSplineFunction.evaluate_curve(basis, control_points, cp_indices)
 
         saved = [cp_indices]
         if need_grad_u:
@@ -307,8 +293,8 @@ class _BSplineFunction(torch.autograd.Function):
             control_points = next(saved_iter)
             knots = next(saved_iter)
             basis_deriv = _BSplineFunction.compute_basis_derivatives(u, knots, spans, degree)
-            gathered_control_points = _BSplineFunction._gather_control_points(control_points, cp_indices)
-            grad_u = _BSplineFunction._accumulate_input_grads(grad_output, basis_deriv, gathered_control_points)
+            d_points_du = _BSplineFunction.evaluate_curve(basis_deriv, control_points, cp_indices)
+            grad_u = (grad_output * d_points_du).sum(dim=-1)
 
         grad_control_points = None
         if need_grad_cp:
@@ -334,10 +320,9 @@ def bspline_curves(
     This function automatically handles backpropagation based on whether inputs require gradients:
     - Computes gradients only for inputs that require them using custom autograd.
 
-    Under autocast, the curve contraction follows ``torch.matmul``'s output dtype
-    policy. Arguments may arrive in the autocast dtype with FP32 control points
-    and knots. Backward can run outside autocast; leaf gradients retain their
-    respective input dtypes.
+    Under autocast, the weighted sum uses the autocast dtype and preserves FP64.
+    Arguments may arrive in the autocast dtype with FP32 control points and knots.
+    Backward can run outside autocast and leaf gradients retain their input dtypes.
 
     Args:
         u: A tensor of size :math:`(B, C)` of values between ``knots.min()`` and ``knots.max()``, representing

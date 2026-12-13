@@ -32,8 +32,7 @@ def amp_backend(request):
     return device, dtype
 
 
-# D=1 and D=8 select different backward contractions. Each also covers all
-# gradient modes, with both FP32 and upstream-autocast arguments represented.
+# Cover scalar and vector curves with both FP32 and upstream-autocast arguments.
 @pytest.mark.parametrize(
     ("dim", "mixed_input", "gradients", "use_basis"),
     [
@@ -76,7 +75,7 @@ def test_autocast_values_and_gradients(amp_backend, dim, mixed_input, gradients,
     output.backward(upstream)
     values, grad_u, grad_coefficients = bspline_reference(u, coefficients, knots, 3, upstream)
 
-    # The matmul result must be low precision (also verifies autocast is active).
+    # The curve output must use the active autocast dtype.
     # Leaf gradient storage retains its dtype; arithmetic still has an AMP budget.
     rtol, atol = (5e-3, 1e-3) if amp_dtype == torch.float16 else (3e-2, 1e-2)
     assert_reference(output, values, (amp_dtype, rtol, atol), device=u.device)
@@ -86,3 +85,12 @@ def test_autocast_values_and_gradients(amp_backend, dim, mixed_input, gradients,
             assert_reference(leaf.grad, expected, (leaf.dtype, rtol, atol), device=leaf.device)
         else:
             assert leaf.grad is None
+
+
+def test_autocast_preserves_float64():
+    u = torch.tensor([[0.125]], dtype=torch.float64)
+    coefficients = torch.arange(4, dtype=torch.float64).view(1, 4, 1)
+    expected = bspline_curves(u, coefficients)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        actual = bspline_curves(u, coefficients)
+    torch.testing.assert_close(actual, expected)
