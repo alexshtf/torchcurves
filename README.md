@@ -411,6 +411,9 @@ uv run pytest tests/test_bspline.py -v
 
 ## Performance Benchmarks
 
+The [experiments from the TorchCurves paper](https://github.com/alexshtf/torchcurves/tree/paper_experiments/experiments)
+include comparisons with SciPy, NumPy and EfficientKAN, along with instructions for reproducing the results.
+
 This project includes opt-in performance benchmarks (forward and backward passes) using `pytest-benchmark`.
 
 Location: `benchmarks/`
